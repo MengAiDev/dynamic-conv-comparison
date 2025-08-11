@@ -23,11 +23,13 @@ class DynamicConv2d(nn.Module):
         ])
         
         # Attention mechanism to dynamically combine kernels
+        # Ensure we have at least 1 channel in the intermediate layer
+        attention_hidden_channels = max(1, in_channels // reduction_ratio)
         self.attention = nn.Sequential(
             nn.AdaptiveAvgPool2d(1),
-            nn.Conv2d(in_channels, in_channels // reduction_ratio, 1, bias=False),
+            nn.Conv2d(in_channels, attention_hidden_channels, 1, bias=False),
             nn.ReLU(inplace=True),
-            nn.Conv2d(in_channels // reduction_ratio, num_kernels, 1, bias=False),
+            nn.Conv2d(attention_hidden_channels, num_kernels, 1, bias=False),
             nn.Softmax(dim=1)
         )
         
@@ -45,36 +47,31 @@ class DynamicConv2d(nn.Module):
         
         # Combine kernels dynamically
         batch_size = x.size(0)
-        combined_kernel = sum(
-            attention_weights[:, i, :, :].view(batch_size, 1, 1, 1) * 
-            self.kernels[i].unsqueeze(0) 
-            for i in range(self.num_kernels)
-        )  # [B, out_channels, in_channels, kernel_size, kernel_size]
+        # Expand attention_weights to match kernel dimensions properly
+        attention_weights = attention_weights.unsqueeze(2)  # [B, num_kernels, 1, 1, 1]
         
-        # Reshape for convolution
-        combined_kernel = combined_kernel.view(
-            batch_size * self.out_channels, 
-            self.in_channels, 
-            self.kernel_size, 
-            self.kernel_size
+        # Initialize combined kernel tensor
+        combined_kernel = torch.zeros(
+            self.out_channels, self.in_channels, self.kernel_size, self.kernel_size,
+            device=x.device, dtype=x.dtype
         )
         
-        # Perform convolution with combined kernel
-        x = x.repeat(1, self.out_channels, 1, 1)  # [B*out_channels, in_channels, H, W]
+        # Compute weighted sum of kernels
+        for i in range(self.num_kernels):
+            # Compute attention-weighted average across the batch for each kernel
+            weight = attention_weights[:, i, 0, 0, 0].mean()  # Average attention across batch
+            combined_kernel += weight * self.kernels[i]
+        
+        # Apply convolution with the combined kernel
         x = F.conv2d(
             x, 
             combined_kernel, 
+            bias=self.bias,
             stride=self.stride, 
-            padding=self.padding, 
-            groups=batch_size
-        )  # [B*out_channels, 1, H', W']
+            padding=self.padding
+        )
         
-        # Reshape back and apply batch normalization
-        x = x.view(batch_size, self.out_channels, x.size(2), x.size(3))
-        
-        if self.bias is not None:
-            x += self.bias.view(1, -1, 1, 1)
-            
+        # Apply batch normalization
         x = self.bn(x)
         
         return x

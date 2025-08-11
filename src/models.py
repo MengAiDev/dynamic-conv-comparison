@@ -1,7 +1,7 @@
 import torch
 import torch.nn as nn
-from src.traditional_conv import TraditionalConv2d
-from src.dynamic_conv import DynamicConv2d
+from traditional_conv import TraditionalConv2d
+from dynamic_conv import DynamicConv2d
 
 class BaseCNN(nn.Module):
     """
